@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "local-money-agent"
+version = "0.1.0"
+description = "Local, approval-gated personal CFO for Monarch Money and Codex"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "keyring>=25.6,<26",
+    "mcp[cli]>=1.13.1,<2",
+    "monarchmoneycommunity==1.5.1",
+    "pydantic>=2.11,<3",
+    "sqlcipher3==0.6.2",
+    "typer>=0.16,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.17,<2",
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.1,<2",
+    "ruff>=0.12,<1",
+]
+
+[project.scripts]
+money-agent = "money_agent.cli:app"
+money-agent-mcp = "money_agent.mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/money_agent"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config"
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.uv]
+# SQLCipher must come from the reviewed, hash-locked wheel. Never fall back to
+# compiling security-critical encryption code from an sdist.
+no-build-package = ["sqlcipher3"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = ["vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "RUF"]
+ignore = [
+    "S101", # Assertions are expected in tests.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S105", "S106", "S108", "S311"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["money_agent"]

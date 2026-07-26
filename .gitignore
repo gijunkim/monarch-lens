@@ -1,0 +1,26 @@
+.DS_Store
+.env
+.venv/
+.codex/
+.private/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+__pycache__/
+*.py[cod]
+coverage.xml
+htmlcov/
+
+# Authentication and financial data must never enter Git.
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.pickle
+.mm/
+.monarch-mcp-server/
+monarch_session.json
+mm_session.pickle
+token
