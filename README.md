@@ -86,10 +86,10 @@ For a monthly spending plan, savings goals, or card benefits, copy the [fictiona
 
 ## Privacy
 
-- **On your Mac** — macOS Keychain holds the session and a separate database key. SQLCipher encrypts the ledger in `.private/money.db`. Policy files and exported reports are plain text. Keep them private.
-- **In your client** — tool results can include account names, merchants, amounts, and identifiers. Your MCP client may send them to its model provider. Review its data settings and tool permissions before connecting. The generated Codex configuration allows reads without prompting.
-- **When sharing** — use synthetic examples in issues and pull requests. Never attach logs, configuration files, real reports, or database files.
-- **To disconnect** — run `uv run monarch-lens clear-auth` to remove the shared session. This leaves the encrypted ledger intact. Remove the MCP configuration to stop client access to local reports. See [storage and scope](docs/operations.md#storage-and-scope) before moving the checkout.
+- **On your Mac**, macOS Keychain holds the session and a separate database key. SQLCipher encrypts the ledger in `.private/money.db`. Policy files and exported reports are plain text. Keep them private.
+- **In your client**, tool results can include account names, merchants, amounts, and identifiers. Your MCP client may send them to its model provider. Review its data settings and tool permissions before connecting. The generated Codex configuration allows reads without prompting.
+- **When sharing**, use synthetic examples in issues and pull requests. Never attach logs, configuration files, real reports, or database files.
+- **To disconnect**, run `uv run monarch-lens clear-auth` to remove the shared session. This leaves the encrypted ledger intact. Remove the MCP configuration to stop client access to local reports. See [storage and scope](docs/operations.md#storage-and-scope) before moving the checkout.
 
 Monarch Lens is an independent project. It uses the [community Python client](https://pypi.org/project/monarchmoneycommunity/) and is unaffiliated with Monarch Money.
 
