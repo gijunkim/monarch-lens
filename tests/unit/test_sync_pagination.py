@@ -8,9 +8,9 @@ from itertools import pairwise
 
 import pytest
 
-from money_agent.monarch.errors import PaginationInstabilityError
-from money_agent.monarch.sync_adapter import SyncTransactionRecord, TransactionPage
-from money_agent.sync.pagination import (
+from monarch_lens.monarch.errors import PaginationInstabilityError
+from monarch_lens.monarch.sync_adapter import SyncTransactionRecord, TransactionPage
+from monarch_lens.sync.pagination import (
     PaginationConsistencyError,
     SyncBounds,
     TransactionWindow,
@@ -106,7 +106,6 @@ def test_month_windows_handle_leap_year_boundaries() -> None:
         {"page_size": True},
         {"max_pages_per_window": True},
         {"max_records_per_window": True},
-        {"max_attempts_per_window": True},
     ],
 )
 def test_sync_bounds_reject_booleans(kwargs: dict[str, bool]) -> None:
@@ -157,7 +156,7 @@ async def test_fetch_handles_server_page_clamping_without_skipping() -> None:
 
 
 @pytest.mark.asyncio
-async def test_changed_first_page_retries_from_zero() -> None:
+async def test_changed_first_page_fails_closed() -> None:
     class ChangingAdapter(PagingAdapter):
         verification_reads = 0
 
@@ -183,17 +182,16 @@ async def test_changed_first_page_retries_from_zero() -> None:
             return page
 
     adapter = ChangingAdapter(tuple(_transaction(index) for index in range(2)))
-    result = await fetch_verified_transaction_window(
-        adapter,
-        TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
-    )
-
-    assert result.attempt_count == 2
-    assert adapter.calls == [0, 0, 0, 0]
+    with pytest.raises(PaginationConsistencyError):
+        await fetch_verified_transaction_window(
+            adapter,
+            TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
+        )
+    assert adapter.calls == [0, 0]
 
 
 @pytest.mark.asyncio
-async def test_conflicting_duplicate_fails_after_bounded_retry() -> None:
+async def test_conflicting_duplicate_fails_immediately() -> None:
     class DuplicateAdapter(PagingAdapter):
         async def get_transaction_page(
             self,
@@ -227,11 +225,11 @@ async def test_conflicting_duplicate_fails_after_bounded_retry() -> None:
             bounds=SyncBounds(page_size=2),
         )
 
-    assert adapter.calls == [0, 2, 0, 2]
+    assert adapter.calls == [0, 2]
 
 
 @pytest.mark.asyncio
-async def test_retryable_adapter_instability_restarts_window_from_zero() -> None:
+async def test_adapter_instability_fails_closed() -> None:
     class InitiallyUnstableAdapter(PagingAdapter):
         instability_raised = False
 
@@ -255,18 +253,17 @@ async def test_retryable_adapter_instability_restarts_window_from_zero() -> None
             )
 
     adapter = InitiallyUnstableAdapter((_transaction(0),))
-    result = await fetch_verified_transaction_window(
-        adapter,
-        TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
-    )
-
-    assert result.attempt_count == 2
-    assert adapter.calls == [0, 0, 0]
+    with pytest.raises(PaginationConsistencyError):
+        await fetch_verified_transaction_window(
+            adapter,
+            TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
+        )
+    assert adapter.calls == [0]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transaction_date", ["2026-06-30", "2026-08-01"])
-async def test_out_of_window_transaction_is_rejected_after_bounded_retry(
+async def test_out_of_window_transaction_is_rejected_immediately(
     transaction_date: str,
 ) -> None:
     transaction = replace(_transaction(0), date=transaction_date)
@@ -278,11 +275,11 @@ async def test_out_of_window_transaction_is_rejected_after_bounded_retry(
             TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
         )
 
-    assert adapter.calls == [0, 0]
+    assert adapter.calls == [0]
 
 
 @pytest.mark.asyncio
-async def test_tail_mutation_with_constant_total_retries_full_window() -> None:
+async def test_tail_mutation_with_constant_total_fails_closed() -> None:
     class TailMutatingAdapter(PagingAdapter):
         tail_reads = 0
 
@@ -308,13 +305,12 @@ async def test_tail_mutation_with_constant_total_retries_full_window() -> None:
             return page
 
     adapter = TailMutatingAdapter(tuple(_transaction(index) for index in range(101)))
-    result = await fetch_verified_transaction_window(
-        adapter,
-        TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
-    )
-
-    assert result.attempt_count == 2
-    assert adapter.calls == [0, 100, 0, 100, 0, 100, 0, 100]
+    with pytest.raises(PaginationConsistencyError):
+        await fetch_verified_transaction_window(
+            adapter,
+            TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
+        )
+    assert adapter.calls == [0, 100, 0, 100]
 
 
 @pytest.mark.asyncio
@@ -350,5 +346,24 @@ async def test_equal_date_reordering_does_not_create_false_instability() -> None
         TransactionWindow(date(2026, 7, 1), date(2026, 7, 31)),
     )
 
-    assert result.attempt_count == 1
     assert result.items == records
+
+
+@pytest.mark.asyncio
+async def test_two_complete_passes_include_empty_months() -> None:
+    starts = []
+
+    class Empty(PagingAdapter):
+        async def get_transaction_page(
+            self, *, start_date: date, end_date: date, offset: int, limit: int
+        ) -> TransactionPage:
+            starts.append(start_date.month)
+            return await super().get_transaction_page(
+                start_date=start_date, end_date=end_date, offset=offset, limit=limit
+            )
+
+    result = await fetch_verified_transaction_window(
+        Empty(()), TransactionWindow(date(2026, 1, 1), date(2026, 3, 5))
+    )
+    assert starts == [1, 2, 3, 1, 2, 3]
+    assert result.page_count == 6

@@ -1,4 +1,0 @@
-interface:
-  display_name: "Money Agent"
-  short_description: "Private personal CFO for Monarch finances"
-  default_prompt: "Use $money-agent to review my Monarch finances and recommend the next three actions."

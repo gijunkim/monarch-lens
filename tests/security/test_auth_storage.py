@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from gql.transport.exceptions import TransportQueryError, TransportServerError
 
-from money_agent.auth import (
+from monarch_lens.auth import (
     AuthenticationError,
     AuthenticationRequiredError,
     CookieSession,
@@ -18,11 +18,11 @@ from money_agent.auth import (
     authenticate_cookie_header,
     parse_cookie_header,
 )
-from money_agent.auth.community import (
+from monarch_lens.auth.community import (
     HardenedMonarchClient,
     UnsafeSessionPersistenceError,
 )
-from money_agent.auth.keychain import KeychainSessionStore
+from monarch_lens.auth.keychain import KeychainSessionStore
 
 
 def test_cookie_parser_preserves_equals_and_accepts_header_prefix() -> None:
@@ -36,6 +36,12 @@ def test_cookie_parser_preserves_equals_and_accepts_header_prefix() -> None:
     }
 
 
+@pytest.mark.parametrize("suffix", ["\n", "\r\n", ";", "; \r\n"])
+def test_cookie_parser_accepts_browser_paste_boundaries(suffix: str) -> None:
+    parsed = parse_cookie_header("\r\n Cookie: session_id=a; csrftoken=b" + suffix)
+    assert parsed == {"session_id": "a", "csrftoken": "b"}
+
+
 @pytest.mark.parametrize(
     "header",
     [
@@ -45,6 +51,13 @@ def test_cookie_parser_preserves_equals_and_accepts_header_prefix() -> None:
         "session_id=s; csrftoken=c; session_id=duplicate",
         "session_id=s; csrftoken=c\ninjected=value",
         "session_id=s; malformed; csrftoken=c",
+        "session_id=s; csrftoken=c;;",
+        "session_id=s;; csrftoken=c;",
+        "session_id=s; csrftoken=c; malformed;",
+        "session_id=s;\rcsrftoken=c",
+        "session_id=s;\tcsrftoken=c",
+        "session_id=s; csrftoken=c\x7f",
+        "session_id=s; csrftoken=c\x00x",
     ],
 )
 def test_cookie_parser_rejects_ambiguous_or_incomplete_input(header: str) -> None:
@@ -67,7 +80,7 @@ def test_session_repr_never_contains_cookie_material() -> None:
 async def test_authentication_probes_before_saving_and_never_calls_pickle_methods(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.auth import authenticate as authenticate_module
+    from monarch_lens.auth import authenticate as authenticate_module
 
     events: list[str] = []
 
@@ -117,7 +130,7 @@ async def test_failed_probe_never_stores_and_never_exposes_upstream_secret(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from money_agent.auth import authenticate as authenticate_module
+    from monarch_lens.auth import authenticate as authenticate_module
 
     secret = "session_id=upstream-secret"
     saved = False
@@ -219,7 +232,7 @@ async def test_gql_debug_logging_cannot_emit_raw_financial_data(
 def test_keychain_round_trip_never_uses_file_or_pickle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.auth import keychain
+    from monarch_lens import keychain
 
     class MacOSBackend:
         @staticmethod

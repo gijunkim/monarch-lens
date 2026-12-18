@@ -1,0 +1,12 @@
+{
+  "version":1,
+  "goals":[
+    {"label":"Demo Workshop","account":"Demo Savings","target_usd":"1200.00","due_date":"2030-09-30",
+     "tags":["Demo Project"],"merchants":["Demo Crafts"],"start_date":"2030-01-01",
+     "items":[{"label":"Demo Materials","currency":"USD","quote":"250.00","due_date":"2030-06-15"}]},
+    {"label":"Demo Trip","items":[
+      {"label":"Demo Booking","currency":"EUR","quote":"100.00","estimated":true,"paid_usd":"15.00"},
+      {"label":"Demo Transit","currency":"EUR"}
+    ]}
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Monarch Lens"
+  short_description: "Review Monarch Money cash flow, spending, and investments"
+  default_prompt: "Use $monarch-lens to inspect my latest Monarch brief, cash flow, and top anomalies without writing to Monarch."

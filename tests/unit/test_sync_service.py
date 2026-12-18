@@ -10,17 +10,19 @@ from typing import Any
 
 import pytest
 
-from money_agent.monarch.sync_adapter import (
+from monarch_lens.monarch.sync_adapter import (
     AccountSnapshot,
     CategorySnapshot,
+    HoldingSnapshot,
     SyncAccountRecord,
     SyncCategoryRecord,
+    SyncHoldingRecord,
     SyncTransactionRecord,
     TransactionPage,
 )
-from money_agent.storage.database import EncryptedDatabase
-from money_agent.storage.errors import StorageError
-from money_agent.storage.repository import (
+from monarch_lens.storage.database import EncryptedDatabase
+from monarch_lens.storage.errors import StorageError
+from monarch_lens.storage.repository import (
     DataQualityIssue,
     RunKind,
     RunState,
@@ -28,8 +30,8 @@ from money_agent.storage.repository import (
     SyncEntityCounts,
     SyncRunStatus,
 )
-from money_agent.sync.pagination import SyncBounds
-from money_agent.sync.service import (
+from monarch_lens.sync.pagination import SyncBounds
+from monarch_lens.sync.service import (
     HistoricalSyncConfig,
     HistoricalSyncError,
     synchronize_history,
@@ -106,6 +108,27 @@ def _transaction(
     )
 
 
+def _holding() -> SyncHoldingRecord:
+    return SyncHoldingRecord(
+        id="holding-1",
+        account_id="account-1",
+        security_id="security-1",
+        name="Synthetic Index Fund",
+        ticker="SIF",
+        security_type="mutual_fund",
+        security_type_display="Mutual Fund",
+        quantity="10.00",
+        basis="900.00",
+        total_value="1000.00",
+        current_price="100.00",
+        price_updated_at="2026-07-26T12:00:00Z",
+        one_day_change_dollars="5.00",
+        one_day_change_percent="0.50",
+        is_manual=False,
+        last_synced_at="2026-07-26T12:00:00Z",
+    )
+
+
 def _run_status(
     *,
     status: RunState = "fetching",
@@ -128,10 +151,18 @@ def _run_status(
 
 
 class FakeAdapter:
-    def __init__(self, transaction: SyncTransactionRecord | None = None) -> None:
-        self.account_snapshot = AccountSnapshot(items=(_account(),), count=1)
+    def __init__(
+        self,
+        transaction: SyncTransactionRecord | None = None,
+        *,
+        account: SyncAccountRecord | None = None,
+        holdings: tuple[SyncHoldingRecord, ...] = (),
+    ) -> None:
+        self.account_snapshot = AccountSnapshot(items=(account or _account(),), count=1)
         self.category_snapshot = CategorySnapshot(items=(_category(),), count=1)
         self.transaction = transaction or _transaction()
+        self.holdings = holdings
+        self.holding_calls: list[str] = []
         self.page_calls = 0
 
     async def get_account_snapshot(self) -> AccountSnapshot:
@@ -139,6 +170,10 @@ class FakeAdapter:
 
     async def get_category_snapshot(self) -> CategorySnapshot:
         return self.category_snapshot
+
+    async def get_holding_snapshot(self, *, account_id: str) -> HoldingSnapshot:
+        self.holding_calls.append(account_id)
+        return HoldingSnapshot(items=self.holdings, count=len(self.holdings))
 
     async def get_transaction_page(
         self,
@@ -198,6 +233,7 @@ class FakeRepository:
         *,
         accounts: Sequence[SyncAccountRecord],
         categories: Sequence[SyncCategoryRecord],
+        holdings: Sequence[SyncHoldingRecord],
         transactions: Sequence[SyncTransactionRecord],
         reconciliation: Sequence[SyncEntityCounts],
         issues: Sequence[DataQualityIssue] = (),
@@ -206,6 +242,7 @@ class FakeRepository:
             "run_id": run_id,
             "accounts": tuple(accounts),
             "categories": tuple(categories),
+            "holdings": tuple(holdings),
             "transactions": tuple(transactions),
             "reconciliation": tuple(reconciliation),
             "issues": tuple(issues),
@@ -236,13 +273,93 @@ async def test_sync_reconciles_and_publishes_only_complete_records() -> None:
     )
 
     assert result.status == "succeeded"
-    assert adapter.page_calls == 4
+    assert adapter.page_calls == 2
     assert repository.failed_code is None
     assert repository.published is not None
     assert len(repository.published["accounts"]) == 1
     assert len(repository.published["categories"]) == 1
+    assert len(repository.published["holdings"]) == 0
     assert len(repository.published["transactions"]) == 1
+    assert adapter.holding_calls == []
     assert all(count.reconciled for count in result.counts)
+
+
+@pytest.mark.asyncio
+async def test_sync_fetches_and_reconciles_active_investment_holdings() -> None:
+    investment_account = replace(
+        _account(),
+        type_name="brokerage",
+        type_display="Investments",
+        subtype_name="brokerage",
+        subtype_display="Brokerage",
+        holdings_count=1,
+    )
+    holding = _holding()
+    adapter = FakeAdapter(account=investment_account, holdings=(holding,))
+    repository = FakeRepository()
+
+    result = await synchronize_history(
+        adapter=adapter,
+        repository=repository,
+        end_date=date(2026, 7, 26),
+        config=HistoricalSyncConfig(months=1),
+    )
+
+    assert adapter.holding_calls == ["account-1"]
+    assert repository.published is not None
+    assert repository.published["holdings"] == (holding,)
+    holding_count = next(count for count in result.counts if count.entity_kind == "holding")
+    assert holding_count.reported_count == 1
+    assert holding_count.unique_count == 1
+    assert holding_count.reconciled is True
+
+
+@pytest.mark.asyncio
+async def test_sync_rejects_holdings_count_mismatch_without_publication() -> None:
+    investment_account = replace(
+        _account(),
+        type_name="brokerage",
+        type_display="Investments",
+        holdings_count=2,
+    )
+    adapter = FakeAdapter(account=investment_account, holdings=(_holding(),))
+    repository = FakeRepository()
+
+    with pytest.raises(HistoricalSyncError) as caught:
+        await synchronize_history(
+            adapter=adapter,
+            repository=repository,
+            end_date=date(2026, 7, 26),
+            config=HistoricalSyncConfig(months=1),
+        )
+
+    assert caught.value.failure_code == "reconciliation_failed"
+    assert repository.failed_code == "reconciliation_failed"
+    assert repository.published is None
+
+
+@pytest.mark.asyncio
+async def test_sync_uses_positive_holdings_count_when_account_type_is_unrecognized() -> None:
+    account = replace(
+        _account(),
+        type_name="other",
+        type_display="Other",
+        holdings_count=1,
+    )
+    holding = _holding()
+    adapter = FakeAdapter(account=account, holdings=(holding,))
+    repository = FakeRepository()
+
+    await synchronize_history(
+        adapter=adapter,
+        repository=repository,
+        end_date=date(2026, 7, 26),
+        config=HistoricalSyncConfig(months=1),
+    )
+
+    assert adapter.holding_calls == ["account-1"]
+    assert repository.published is not None
+    assert repository.published["holdings"] == (holding,)
 
 
 @pytest.mark.asyncio
@@ -297,7 +414,7 @@ async def test_unstable_window_fails_without_publication_and_sanitizes_error() -
             end_date=date(2026, 7, 26),
             config=HistoricalSyncConfig(
                 months=1,
-                bounds=SyncBounds(max_attempts_per_window=2),
+                bounds=SyncBounds(),
             ),
         )
 

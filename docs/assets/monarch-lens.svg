@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Monarch Lens">
+  <defs>
+    <linearGradient id="glass" x2="0.9" y2="1">
+      <stop stop-color="#adffe2"/><stop offset="1" stop-color="#3bc2ac"/>
+    </linearGradient>
+    <linearGradient id="tile" x2="0.8" y2="1">
+      <stop stop-color="#1a3e43"/><stop offset="1" stop-color="#0b1720"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="29" fill="url(#tile)"/>
+  <path d="M76 76l21 21" stroke="#88efd0" stroke-width="11" stroke-linecap="round"/>
+  <circle cx="53" cy="53" r="34" stroke="url(#glass)" stroke-width="8" fill="#102b30"/>
+  <path d="M37 63V51m16 12V39m16 24V46" stroke="#ffbe80" stroke-width="7" stroke-linecap="round"/>
+</svg>

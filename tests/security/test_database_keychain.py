@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from money_agent.auth.keychain import KEYCHAIN_SERVICE as MONARCH_KEYCHAIN_SERVICE
-from money_agent.storage.errors import (
+from monarch_lens.auth.keychain import KEYCHAIN_SERVICE as MONARCH_KEYCHAIN_SERVICE
+from monarch_lens.storage.errors import (
     DatabaseKeychainUnavailableError,
     DatabaseKeyStorageError,
 )
-from money_agent.storage.keychain import (
+from monarch_lens.storage.keychain import (
     DATABASE_KEY_BYTES,
     DATABASE_KEY_VERSION,
     DATABASE_KEYCHAIN_PATH_USERNAME_PREFIX,
@@ -88,7 +88,7 @@ def _default_keychain_username() -> str:
 
 @pytest.fixture
 def fake_keyring(monkeypatch: pytest.MonkeyPatch) -> FakeKeyring:
-    from money_agent.storage import keychain
+    from monarch_lens import keychain
 
     fake = FakeKeyring()
     monkeypatch.setattr(keychain, "keyring", fake)
@@ -138,7 +138,7 @@ def test_get_or_create_round_trip_is_exactly_32_random_bytes_and_separate(
     fake_keyring: FakeKeyring,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.storage import keychain
+    from monarch_lens.storage import keychain
 
     generated_sizes: list[int] = []
 
@@ -196,7 +196,7 @@ def test_concurrent_first_creation_at_different_paths_cannot_share_or_overwrite_
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from money_agent.storage import keychain
+    from monarch_lens.storage import keychain
 
     first_store = DatabaseKeyStore(tmp_path / "one" / "money.db")
     second_store = DatabaseKeyStore(tmp_path / "two" / "money.db")
@@ -262,7 +262,7 @@ def test_non_native_backend_and_non_macos_platform_fail_before_secret_storage(
     fake_keyring: FakeKeyring,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.storage import keychain
+    from monarch_lens import keychain
 
     monkeypatch.setattr(keychain.sys, "platform", "linux")
     with pytest.raises(DatabaseKeychainUnavailableError):
@@ -284,7 +284,7 @@ def test_validated_backend_is_retained_and_dispatcher_replacement_is_ignored(
     fake_keyring: FakeKeyring,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.storage import keychain
+    from monarch_lens import keychain
 
     store = DatabaseKeyStore()
 
@@ -348,7 +348,7 @@ def test_entropy_errors_are_sanitized_for_probe_and_key_creation(
     fake_keyring: FakeKeyring,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.storage import keychain
+    from monarch_lens.storage import keychain
 
     reflected_secret = "entropy-error-must-not-escape"
 

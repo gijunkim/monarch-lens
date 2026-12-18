@@ -9,18 +9,19 @@ from typing import cast
 
 import pytest
 
-from money_agent.analytics import AnalyticsRepository, AnalyticsService
-from money_agent.analytics.policy import ScopePolicy, load_scope_policy
-from money_agent.analytics.repository import AccountInput, AnalyticsSnapshot, TransactionInput
-from money_agent.budgeting import BudgetService
-from money_agent.monarch.sync_adapter import (
+from monarch_lens.analytics import AnalyticsRepository, AnalyticsService
+from monarch_lens.analytics.context import build_scope
+from monarch_lens.analytics.policy import ScopePolicy, load_scope_policy
+from monarch_lens.analytics.repository import AccountInput, AnalyticsSnapshot, TransactionInput
+from monarch_lens.budgeting import BudgetService
+from monarch_lens.monarch.sync_adapter import (
     SyncAccountRecord,
     SyncCategoryRecord,
     SyncTransactionRecord,
 )
-from money_agent.proposals import ProposalRepository
-from money_agent.reports import ReviewService
-from money_agent.storage import EncryptedDatabase, StorageRepository, SyncEntityCounts
+from monarch_lens.proposals import ProposalRepository
+from monarch_lens.reports import ReviewService
+from monarch_lens.storage import EncryptedDatabase, StorageRepository, SyncEntityCounts
 
 
 class _SyntheticKeyStore:
@@ -133,6 +134,13 @@ def _counts(*, accounts: int, categories: int, transactions: int) -> tuple[SyncE
             fetched_count=categories,
             unique_count=categories,
             page_count=1,
+            reconciled=True,
+        ),
+        SyncEntityCounts(
+            entity_kind="holding",
+            reported_count=0,
+            fetched_count=0,
+            unique_count=0,
             reconciled=True,
         ),
         SyncEntityCounts(
@@ -352,22 +360,10 @@ def test_metric_details_withholds_unsupported_wealth_building_rate(
     }
 
 
-@pytest.mark.parametrize(
-    ("amount", "expected_status", "expected_reason"),
-    [
-        ("10.00", "provisional", "account_scope_review_required"),
-        ("1000.00", "unknown", "material_flow_classification_incomplete"),
-    ],
-)
-def test_opposite_sign_expense_is_explicit_and_withheld_when_material(
-    analytics: AnalyticsService,
-    monkeypatch: pytest.MonkeyPatch,
-    amount: str,
-    expected_status: str,
-    expected_reason: str,
+@pytest.mark.parametrize("amount", ["10.00", "1000.00"])
+def test_expense_offsets_are_netted_even_when_larger_than_purchases(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch, amount: str
 ) -> None:
-    """Refund/reimbursement candidates never become ordinary consumption."""
-
     repository = analytics._repository
     snapshot = repository.load_snapshot(months=3)
     opposite_sign_expense = _transaction(
@@ -406,9 +402,19 @@ def test_opposite_sign_expense_is_explicit_and_withheld_when_material(
         if value.name == "cash_flow_savings_rate"
     )
 
-    assert metric.status == expected_status
-    assert metric.reason_code == expected_reason
-    assert dict(metric.components)["unexpected_direction_amount"] == Decimal(amount)
+    assert metric.status == "provisional"
+    components = dict(metric.components)
+    assert components["unexpected_direction_amount"] == 0
+    assert components["gross_expenses"] == 930
+    assert components["expense_offsets"] == Decimal(amount)
+    assert components["net_consumption"] == 930 - Decimal(amount)
+    assert metric.value == (2070 + Decimal(amount)) / 3000
+    spending = analytics.spending_details(months=3)
+    assert spending.categories[0].amount == 930 - Decimal(amount)
+    assert any(
+        w.code == "expense_offsets_netted" and w.severity == "info" for w in spending.data_quality
+    )
+    assert analytics.baseline(months=3).monthly_cash_flow[-1].consumption == 410 - Decimal(amount)
 
 
 def test_investment_accounts_stay_in_net_worth_but_not_default_cash_flow() -> None:
@@ -426,7 +432,7 @@ def test_investment_accounts_stay_in_net_worth_but_not_default_cash_flow() -> No
     )
     snapshot = cast(AnalyticsSnapshot, SimpleNamespace(accounts=(investment_account,)))
 
-    scope = AnalyticsService._scope(snapshot)
+    scope = build_scope(snapshot)
 
     assert scope.cash_flow_account_ids == frozenset()
     assert scope.net_worth_account_ids == frozenset({"investment-account"})
@@ -458,7 +464,7 @@ def test_local_scope_policy_excludes_named_account_from_both_metrics(tmp_path: P
     )
     snapshot = cast(AnalyticsSnapshot, SimpleNamespace(accounts=(account,)))
 
-    scope = AnalyticsService._scope(snapshot, policy)
+    scope = build_scope(snapshot, policy)
 
     assert policy == ScopePolicy(excluded_account_labels=frozenset({"synthetic hysa"}))
     assert scope.cash_flow_account_ids == frozenset()
@@ -595,3 +601,246 @@ def test_weekly_and_monthly_reviews_are_bounded_and_deterministic(
     assert len(weekly.actions) <= 3
     assert len(monthly.actions) <= 3
     assert weekly.to_payload()["review_type"] == "weekly"
+
+
+def _replace_transactions(
+    analytics: AnalyticsService,
+    monkeypatch: pytest.MonkeyPatch,
+    *transactions: TransactionInput,
+    **changes: object,
+) -> None:
+    repo = analytics._repository
+    snapshot = replace(repo.load_snapshot(months=3), transactions=transactions, **changes)
+    monkeypatch.setattr(repo, "load_snapshot", lambda *, months: snapshot)
+
+
+def _entry(day: int, amount: str, kind: str = "expense", **overrides: object) -> TransactionInput:
+    tx = TransactionInput(
+        transaction_id=f"synthetic-{day}-{amount}",
+        account_id="cash-account",
+        transaction_date=date(2026, 3, day),
+        amount=Decimal(amount),
+        merchant="Synthetic Market",
+        category="Dining",
+        category_group="Living",
+        category_group_type=kind,
+        is_pending=False,
+        is_recurring=False,
+        is_split=False,
+        hide_from_reports=False,
+    )
+    return replace(tx, **overrides)
+
+
+def test_reviews_use_one_read_and_exact_inclusive_dates(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = analytics._repository
+    snapshot = repository.load_snapshot(months=3)
+    # Deliberately distinct from the trailing savings rate.
+    snapshot = replace(
+        snapshot,
+        transactions=(
+            replace(_entry(1, "1000", "income"), transaction_date=date(2026, 2, 1)),
+            replace(_entry(1, "-180"), transaction_date=date(2026, 2, 28)),
+            _entry(1, "-320"),
+            _entry(24, "-500"),
+            _entry(25, "200", "income"),
+            _entry(26, "-100"),
+            _entry(31, "30"),
+            _entry(31, "80", is_pending=True),
+        ),
+    )
+    reads = []
+
+    def load(*, months: int) -> AnalyticsSnapshot:
+        reads.append(months)
+        return snapshot
+
+    monkeypatch.setattr(repository, "load_snapshot", load)
+    reviews = ReviewService(repository, ProposalRepository(repository._database))
+    for review, expected in [(reviews.weekly, "0.6500"), (reviews.monthly_close, "0.8200")]:
+        reads.clear()
+        report = review()
+        rate = next(item for item in report.observations if item.code == "cash_flow_savings_rate")
+        assert rate.value == expected
+        assert report.status == rate.status == "provisional"
+        assert len(reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "start"), [("monthly_close", date(2026, 2, 2)), ("weekly", date(2026, 3, 26))]
+)
+def test_partial_period_withholds_rate_and_period_totals(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch, method: str, start: date
+) -> None:
+    _replace_transactions(analytics, monkeypatch, _entry(27, "400", "income"), range_start=start)
+    service = ReviewService(
+        analytics._repository, ProposalRepository(analytics._repository._database)
+    )
+    result = getattr(service, method)()
+    assert result.status == "unknown"
+    assert result.reason_code == "period_not_covered"
+    assert all(
+        obs.value is None and obs.status == "unknown"
+        for obs in result.observations
+        if obs.code != "budget_target"
+    )
+
+
+@pytest.mark.parametrize(("liability", "net"), [("80", "-105"), ("-80", "55")])
+def test_overdraft_and_signed_debt(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch, liability: str, net: str
+) -> None:
+    snapshot = analytics._repository.load_snapshot(months=3)
+    accounts = tuple(
+        replace(a, balance=Decimal("-25" if a.is_asset else liability)) for a in snapshot.accounts
+    )
+    _replace_transactions(analytics, monkeypatch, accounts=accounts)
+    result = next(x for x in analytics.baseline().metrics if x.name == "net_worth")
+    assert result.value == Decimal(net)
+    assert dict(result.components) == {"assets": Decimal("-25"), "liabilities": Decimal(liability)}
+
+
+@pytest.mark.parametrize(("second", "duplicates"), [("40", 0), ("-40", 1)])
+def test_duplicate_detection_is_signed(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch, second: str, duplicates: int
+) -> None:
+    _replace_transactions(
+        analytics, monkeypatch, _entry(4, "-40"), _entry(4, second, transaction_id="second")
+    )
+    assert analytics.baseline().possible_duplicate_group_count == duplicates
+
+
+@pytest.mark.parametrize(("day", "expected"), [(1, 2), (2, 2), (3, 2), (4, 3)])
+def test_investment_legs_pair_once_per_amount_and_adjacent_day(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch, day: int, expected: int
+) -> None:
+    from monarch_lens.investments import InvestmentService
+
+    snapshot = analytics._repository.load_snapshot(months=3)
+    investment = replace(snapshot.accounts[0], account_id="broker", account_type="Brokerage")
+    _replace_transactions(
+        analytics,
+        monkeypatch,
+        _entry(2, "100", "transfer", account_id="broker"),
+        _entry(day, "-100", "transfer"),
+        _entry(day, "-100", "transfer", transaction_id="another"),
+        accounts=(*snapshot.accounts, investment),
+    )
+    policy = ScopePolicy(investment_merchant_hints=frozenset({"synthetic market"}))
+    report = AnalyticsService(analytics._repository, scope_policy=policy).baseline()
+    holdings = InvestmentService(analytics._repository, scope_policy=policy).snapshot()
+    assert (
+        report.potential_investment_contribution_count
+        == holdings.potential_contribution_count
+        == expected
+    )
+    assert (
+        report.potential_investment_contribution_amount
+        == holdings.potential_contribution_amount
+        == 100 * expected
+    )
+
+
+def test_budget_rounding_uses_multiples() -> None:
+    from decimal import ROUND_CEILING, ROUND_DOWN
+
+    from monarch_lens.budgeting.service import _round_to_step
+
+    value = Decimal("127.80")
+    assert _round_to_step(value, Decimal(10), ROUND_CEILING) == 130
+    assert _round_to_step(value, Decimal(10), ROUND_DOWN) == 120
+    assert _round_to_step(value, Decimal(50), ROUND_DOWN) == 100
+    assert _round_to_step(Decimal(150), Decimal(50), ROUND_DOWN) == 150
+
+
+def test_budget_rolls_up_all_categories_after_individual_rounding(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monarch_lens.budgeting.service import MAX_BUDGET_LINES
+
+    count = MAX_BUDGET_LINES + 3
+    _replace_transactions(
+        analytics,
+        monkeypatch,
+        _entry(1, "10000", "income"),
+        *(
+            _entry(2, "-127.80", category=f"Group {i}", transaction_id=f"tx-{i}")
+            for i in range(count)
+        ),
+        range_start=date(2026, 3, 1),
+    )
+    result = BudgetService(
+        analytics._repository, ProposalRepository(analytics._repository._database)
+    ).build()
+    assert len(result.lines) == MAX_BUDGET_LINES
+    assert result.lines[-1].category == "Other categories"
+    assert result.lines[-1].proposed_monthly_amount == 480
+    assert sum(line.proposed_monthly_amount for line in result.lines) == 120 * count
+    assert result.proposed_monthly_expense_budget == 120 * count
+    assert result.projected_monthly_savings_improvement == Decimal("7.80") * count
+
+
+@pytest.mark.parametrize(("unknown", "status"), [("55", "provisional"), ("55.01", "unknown")])
+def test_budget_and_savings_share_quality_gate_on_net_consumption(
+    analytics: AnalyticsService, monkeypatch: pytest.MonkeyPatch, unknown: str, status: str
+) -> None:
+    _replace_transactions(
+        analytics,
+        monkeypatch,
+        _entry(1, "1000", "income"),
+        _entry(2, "-125"),
+        _entry(3, "25"),
+        _entry(4, unknown, "unrecognized"),
+        range_start=date(2026, 3, 1),
+    )
+    metric = next(m for m in analytics.baseline().metrics if m.name == "cash_flow_savings_rate")
+    budget = BudgetService(
+        analytics._repository, ProposalRepository(analytics._repository._database)
+    ).build()
+    assert dict(metric.components)["unclassified_amount"] == Decimal(unknown)
+    assert budget.status == metric.status == status
+    assert budget.reason_code == metric.reason_code
+    if status == "unknown":
+        assert budget.proposed_monthly_expense_budget is None
+        assert budget.ninety_day_savings_target is None
+        assert not budget.lines
+    else:
+        assert budget.observed_monthly_consumption == budget.proposed_monthly_expense_budget == 100
+        assert metric.value == Decimal("0.90")
+
+
+@pytest.mark.asyncio
+async def test_synthetic_ledger_through_lazy_mcp_context(analytics: AnalyticsService) -> None:
+    from monarch_lens.app_context import AppContext
+    from monarch_lens.mcp.server import create_server
+    from tests.unit.test_mcp_facade import call
+
+    database = analytics._repository._database
+    context = AppContext(database.path)
+    server = create_server(context=context)
+    await server.list_tools()
+    assert "database" not in vars(context)
+    context.database = database
+    for tool in (
+        "get_sync_status",
+        "get_baseline",
+        "get_metric_details",
+        "get_spending_details",
+        "get_subscription_review",
+        "get_investment_snapshot",
+        "get_weekly_review",
+        "get_monthly_close",
+    ):
+        result = await call(server, f"monarch_{tool}", {})
+        assert result["ok"] is True
+        assert "cash-account" not in repr(result)
+    draft = await call(server, "monarch_prepare_budget_proposal", {})
+    assert draft["ok"] is True
+    proposal = draft["proposal"]
+    assert proposal["proposal_state"] == "draft"
+    listed = await call(server, "monarch_list_proposals", {})
+    assert len(listed["proposals"]) == 1
+    fetched = await call(server, "monarch_get_proposal", {"proposal_id": proposal["proposal_id"]})
+    assert fetched["proposal"] == listed["proposals"][0]

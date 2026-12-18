@@ -10,7 +10,7 @@ product requirements.
 - Store sessions only in macOS Keychain. Never implement a plaintext fallback.
 - Never call the community client's pickle-based session persistence.
 - Keep destructive Monarch operations absent from the MCP facade.
-- Treat writes to Monarch as proposal-based, explicit-approval actions.
+- Keep Monarch read-only. Budget proposals are local drafts only.
 - Use sanitized synthetic fixtures. Never derive fixtures from live user data.
 - Keep `.private/` and reports with financial data out of Git.
 

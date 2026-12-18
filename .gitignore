@@ -24,3 +24,27 @@ htmlcov/
 monarch_session.json
 mm_session.pickle
 token
+
+# Checkout-specific configuration, policy copies, and local exports.
+.agents/mcp_config.json
+.env.*
+*.db-journal
+*.sqlite-*
+*.sqlite3-*
+*.sqlcipher
+*.pkl
+*.csv
+*.ofx
+*.qfx
+*.qif
+*.log
+/exports/
+/reports/
+/config/*.json
+!/config/*.example.json
+scope_policy.json
+brief_policy.json
+card_benefits.json
+goals.json
+/dist/
+/BUILD_PLAN.md

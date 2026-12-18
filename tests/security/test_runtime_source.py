@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-RUNTIME_ROOT = Path(__file__).parents[2] / "src" / "money_agent"
+RUNTIME_ROOT = Path(__file__).parents[2] / "src" / "monarch_lens"
 
 
 def _runtime_modules() -> list[Path]:

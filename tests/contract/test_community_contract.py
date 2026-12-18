@@ -8,7 +8,7 @@ from monarchmoney.monarchmoney import REQUIRED_COOKIES  # type: ignore[import-un
 
 
 def test_pinned_community_client_read_contract() -> None:
-    assert version("monarchmoneycommunity") == "1.5.1"
+    assert version("monarchmoneycommunity") == "1.7.1"
     assert tuple(REQUIRED_COOKIES) == ("session_id", "csrftoken")
 
     account_source = inspect.getsource(MonarchMoney.get_accounts)

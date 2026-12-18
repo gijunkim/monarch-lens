@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "policy_id": "demo-plan",
+  "plan": "900.00",
+  "categories": [
+    {"key":"home","label":"Home","cap":"600.00","monarch":["Demo Housing"]},
+    {"key":"food","label":"Food","cap":"300.00","monarch":["Dining","Demo Grocery"]}
+  ],
+  "one_offs": {"key":"one_offs","label":"One-offs","monarch":["Demo Repairs"]},
+  "excluded": ["Demo Excluded"],
+  "excluded_accounts": ["Demo Outside"],
+  "emergency_fund": {"account":"Demo Reserve","floor":"400.00","target":"800.00"},
+  "rent": {
+    "amount":"600.00","merchant":"Demo Properties","category":"Demo Housing",
+    "start_day":1,"end_day":5,
+    "reimbursement":{"amount":"200.00","keywords":["demo share","Zelle","Venmo"],"start_day":1,"end_day":10}
+  },
+  "renewals":[{"label":"Demo Pass","renewal_date":"2030-04-10","decision_date":"2030-03-27","amount":"14.00"}],
+  "lookahead_days":45
+}

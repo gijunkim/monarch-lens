@@ -1,1 +1,1 @@
-"""Test suite for the local money agent."""
+"""Tests for Monarch Lens."""

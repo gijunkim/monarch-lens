@@ -3,14 +3,14 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "local-money-agent"
-version = "0.1.0"
-description = "Local, approval-gated personal CFO for Monarch Money and Codex"
+name = "monarch-lens"
+version = "0.3.0"
+description = "Read-only MCP server for Monarch Money with encrypted local reports on macOS"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "keyring>=25.6,<26",
     "mcp[cli]>=1.13.1,<2",
-    "monarchmoneycommunity==1.5.1",
+    "monarchmoneycommunity==1.7.1",
     "pydantic>=2.11,<3",
     "sqlcipher3==0.6.2",
     "typer>=0.16,<1",
@@ -25,11 +25,19 @@ dev = [
 ]
 
 [project.scripts]
-money-agent = "money_agent.cli:app"
-money-agent-mcp = "money_agent.mcp.server:main"
+monarch-lens = "monarch_lens.cli:app"
+monarch-lens-mcp = "monarch_lens.mcp.server:main"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/monarch_lens/**/*.py",
+    "/src/monarch_lens/py.typed",
+    "/README.md",
+    "/pyproject.toml",
+]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/money_agent"]
+packages = ["src/monarch_lens"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers --strict-config"
@@ -44,7 +52,7 @@ no-build-package = ["sqlcipher3"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-exclude = ["vendor"]
+extend-exclude = [".private", ".env"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "RUF"]
@@ -58,4 +66,4 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["money_agent"]
+packages = ["monarch_lens"]

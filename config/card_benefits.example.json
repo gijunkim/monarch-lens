@@ -1,0 +1,8 @@
+{
+  "version":1,
+  "benefits":[
+    {"label":"Demo Transit Benefit","account":"Demo Card","start_date":"2030-01-01","end_date":"2030-12-31",
+     "credit_keywords":["Demo Transit Credit"],"charge_keywords":["Demo Metro"],
+     "manual_attestation":"Example enrollment reported manually"}
+  ]
+}

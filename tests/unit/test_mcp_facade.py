@@ -7,12 +7,12 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
-from money_agent.auth import AuthenticationRequiredError
-from money_agent.mcp.server import create_server
-from money_agent.storage import SyncEntityCounts, SyncRunStatus
-from money_agent.storage.errors import StorageError
-from money_agent.storage.repository import RunState
-from money_agent.sync import HistoricalSyncError
+from monarch_lens.auth import AuthenticationRequiredError
+from monarch_lens.mcp.server import create_server
+from monarch_lens.storage import SyncEntityCounts, SyncRunStatus
+from monarch_lens.storage.errors import StorageError
+from monarch_lens.storage.repository import RunState
+from monarch_lens.sync import HistoricalSyncError
 
 
 class FakeAdapter:
@@ -114,8 +114,8 @@ async def test_auth_and_status_do_not_create_adapter() -> None:
 
     server = create_server(adapter_factory=adapter_factory, auth_checker=auth_checker)
 
-    auth = await call(server, "money_check_auth", {})
-    status = await call(server, "money_get_status", {})
+    auth = await call(server, "monarch_check_auth", {})
+    status = await call(server, "monarch_get_status", {})
 
     assert auth == {
         "ok": True,
@@ -124,11 +124,12 @@ async def test_auth_and_status_do_not_create_adapter() -> None:
         "auth_mode": "cookie",
         "session_version": 1,
     }
-    assert status["mode"] == "monarch_read_only_local_encrypted_sync"
+    assert status["mode"] == "monarch_read_only"
     assert status["live_verified"] is False
     assert status["writes_enabled"] is False
     assert status["monarch_writes_enabled"] is False
     assert status["local_encrypted_sync_enabled"] is True
+    assert status["service"] == "Monarch Lens"
     assert factory_calls == 0
     assert "must-not-escape" not in repr((auth, status))
 
@@ -148,7 +149,7 @@ async def test_sync_defaults_to_24_months_and_returns_payload_free_status() -> N
         status_reader=lambda: (None, None),
     )
 
-    result = await call(server, "money_sync", {})
+    result = await call(server, "monarch_sync", {})
 
     assert requested_months == [24]
     assert result["ok"] is True
@@ -205,7 +206,7 @@ async def test_sync_months_rejects_coercive_and_out_of_range_values(
     )
 
     with pytest.raises(ToolError):
-        await server.call_tool("money_sync", {"months": coerced_months})
+        await server.call_tool("monarch_sync", {"months": coerced_months})
 
     assert runner_calls == 0
 
@@ -225,7 +226,7 @@ async def test_sync_status_returns_latest_successful_counts_and_freshness() -> N
         status_reader=lambda: (latest, last_successful),
     )
 
-    result = await call(server, "money_get_sync_status", {})
+    result = await call(server, "monarch_get_sync_status", {})
 
     assert result["ok"] is True
     latest_result = result["latest"]
@@ -258,7 +259,7 @@ async def test_sync_status_reports_never_synchronized_without_payloads() -> None
         status_reader=lambda: (None, None),
     )
 
-    result = await call(server, "money_get_sync_status", {})
+    result = await call(server, "monarch_get_sync_status", {})
 
     assert result == {
         "ok": True,
@@ -297,6 +298,21 @@ async def test_phase_three_reports_are_local_only_bounded_and_identifier_safe() 
     def metric_runner(metric: str, months: int) -> Mapping[str, object]:
         requested.append(("metric", (metric, months)))
         return {"metric": {"name": metric, "value": "0.2500"}}
+
+    def investment_runner(months: int) -> Mapping[str, object]:
+        requested.append(("investment", months))
+        return {
+            "status": "provisional",
+            "holdings_available": True,
+            "holding_count": 1,
+            "holdings": [
+                {
+                    "account_label": "Synthetic Individual",
+                    "ticker": "SYN",
+                    "market_value": "1000.00",
+                }
+            ],
+        }
 
     def budget_runner(months: int) -> Mapping[str, object]:
         requested.append(("budget", months))
@@ -340,6 +356,7 @@ async def test_phase_three_reports_are_local_only_bounded_and_identifier_safe() 
         spending_runner=spending_runner,
         subscription_runner=subscription_runner,
         metric_details_runner=metric_runner,
+        investment_runner=investment_runner,
         weekly_review_runner=weekly_runner,
         monthly_close_runner=monthly_runner,
         budget_prepare_runner=budget_runner,
@@ -347,29 +364,31 @@ async def test_phase_three_reports_are_local_only_bounded_and_identifier_safe() 
         proposal_get_runner=proposal_get_runner,
     )
 
-    baseline = await call(server, "money_get_baseline", {})
-    spending = await call(server, "money_get_spending_details", {"months": 6, "limit": 3})
+    baseline = await call(server, "monarch_get_baseline", {})
+    spending = await call(server, "monarch_get_spending_details", {"months": 6, "limit": 3})
     subscriptions = await call(
         server,
-        "money_get_subscription_review",
+        "monarch_get_subscription_review",
         {"months": 12, "limit": 4},
     )
     metric = await call(
         server,
-        "money_get_metric_details",
+        "monarch_get_metric_details",
         {"metric": "net_worth", "months": 24},
     )
-    budget = await call(server, "money_prepare_budget_proposal", {})
-    weekly = await call(server, "money_get_weekly_review", {})
-    monthly = await call(server, "money_get_monthly_close", {})
-    proposals = await call(server, "money_list_proposals", {"limit": 2})
-    proposal = await call(server, "money_get_proposal", {"proposal_id": "budget-synthetic"})
+    investment = await call(server, "monarch_get_investment_snapshot", {"months": 12})
+    budget = await call(server, "monarch_prepare_budget_proposal", {})
+    weekly = await call(server, "monarch_get_weekly_review", {})
+    monthly = await call(server, "monarch_get_monthly_close", {})
+    proposals = await call(server, "monarch_list_proposals", {"limit": 2})
+    proposal = await call(server, "monarch_get_proposal", {"proposal_id": "budget-synthetic"})
 
     assert requested == [
         ("baseline", 24),
         ("spending", (6, 3)),
         ("subscriptions", (12, 4)),
         ("metric", ("net_worth", 24)),
+        ("investment", 12),
         ("budget", 12),
         ("weekly", None),
         ("monthly_close", None),
@@ -386,6 +405,18 @@ async def test_phase_three_reports_are_local_only_bounded_and_identifier_safe() 
     assert spending["report"] == {"status": "provisional", "categories": []}
     assert subscriptions["report"] == {"status": "provisional", "candidates": []}
     assert metric["report"] == {"metric": {"name": "net_worth", "value": "0.2500"}}
+    assert investment["report"] == {
+        "status": "provisional",
+        "holdings_available": True,
+        "holding_count": 1,
+        "holdings": [
+            {
+                "account_label": "Synthetic Individual",
+                "ticker": "SYN",
+                "market_value": "1000.00",
+            }
+        ],
+    }
     assert budget["monarch_read_only"] is True
     assert budget["local_store_changed"] is True
     assert budget["proposal"]["proposal_id"] == "budget-synthetic"
@@ -401,11 +432,12 @@ async def test_phase_three_reports_are_local_only_bounded_and_identifier_safe() 
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
-        ("money_get_baseline", {"months": True}),
-        ("money_prepare_budget_proposal", {"months": True}),
-        ("money_get_spending_details", {"months": "12"}),
-        ("money_get_subscription_review", {"limit": 0}),
-        ("money_get_metric_details", {"metric": "unbounded_metric"}),
+        ("monarch_get_baseline", {"months": True}),
+        ("monarch_prepare_budget_proposal", {"months": True}),
+        ("monarch_get_spending_details", {"months": "12"}),
+        ("monarch_get_subscription_review", {"limit": 0}),
+        ("monarch_get_metric_details", {"metric": "unbounded_metric"}),
+        ("monarch_get_investment_snapshot", {"months": True}),
     ],
 )
 async def test_phase_three_report_inputs_are_strictly_bounded(
@@ -426,19 +458,41 @@ async def test_phase_three_report_inputs_are_strictly_bounded(
 
 
 @pytest.mark.asyncio
-async def test_phase_three_report_payloads_fail_closed_on_source_identifiers() -> None:
+@pytest.mark.parametrize("field", ["id", "ID", "transaction_id", "userId", "any-id"])
+async def test_report_payloads_fail_closed_on_source_identifiers(field: str) -> None:
     secret_identifier = "private-transaction-identifier"
     server = create_server(
         adapter_factory=lambda: FakeAdapter(),
         auth_checker=lambda: {"authenticated": True},
-        baseline_runner=lambda months: {"transaction_id": secret_identifier, "months": months},
+        baseline_runner=lambda months: {"nested": [{field: secret_identifier}], "months": months},
     )
 
-    result = await call(server, "money_get_baseline", {})
+    result = await call(server, "monarch_get_baseline", {})
 
     assert result["error"] == {
         "code": "internal_error",
-        "message": "The local money agent could not complete the request safely.",
+        "message": "Monarch Lens could not complete the request safely.",
+    }
+    assert secret_identifier not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_investment_report_fails_closed_on_holding_or_security_identifiers() -> None:
+    secret_identifier = "private-holding-identifier"
+    server = create_server(
+        adapter_factory=lambda: FakeAdapter(),
+        auth_checker=lambda: {"authenticated": True},
+        investment_runner=lambda months: {
+            "holding_id": secret_identifier,
+            "security_id": f"security-{months}",
+        },
+    )
+
+    result = await call(server, "monarch_get_investment_snapshot", {})
+
+    assert result["error"] == {
+        "code": "internal_error",
+        "message": "Monarch Lens could not complete the request safely.",
     }
     assert secret_identifier not in repr(result)
 
@@ -456,7 +510,7 @@ async def test_sync_failure_code_is_type_mapped_without_exception_text() -> None
         status_reader=lambda: (None, None),
     )
 
-    result = await call(server, "money_sync", {"months": 3})
+    result = await call(server, "monarch_sync", {"months": 3})
 
     assert result == {
         "ok": False,
@@ -492,8 +546,8 @@ async def test_sync_and_status_exception_secrets_are_never_returned() -> None:
         status_reader=failing_status_reader,
     )
 
-    sync_result = await call(runner_server, "money_sync", {})
-    status_result = await call(status_server, "money_get_sync_status", {})
+    sync_result = await call(runner_server, "monarch_sync", {})
+    status_result = await call(status_server, "monarch_get_sync_status", {})
 
     sync_error = sync_result["error"]
     status_error = status_result["error"]
@@ -521,7 +575,7 @@ async def test_accounts_are_sanitized_and_bounded() -> None:
         auth_checker=lambda: {"authenticated": True},
     )
 
-    result = await call(server, "money_get_accounts", {})
+    result = await call(server, "monarch_get_accounts", {})
 
     assert result["ok"] is True
     assert result["count"] == 100
@@ -549,7 +603,7 @@ async def test_transactions_forward_dates_and_enforce_requested_limit() -> None:
 
     result = await call(
         server,
-        "money_get_transactions",
+        "monarch_get_transactions",
         {
             "limit": 3,
             "start_date": "2026-01-01",
@@ -590,7 +644,7 @@ async def test_transaction_limit_rejects_coercive_json_types(
 
     with pytest.raises(ToolError):
         await server.call_tool(
-            "money_get_transactions",
+            "monarch_get_transactions",
             {"limit": coerced_limit},
         )
 
@@ -627,7 +681,7 @@ async def test_invalid_dates_fail_before_adapter_creation(
 
     result = await call(
         server,
-        "money_get_transactions",
+        "monarch_get_transactions",
         {"limit": 10, "start_date": start_date, "end_date": end_date},
     )
 
@@ -656,13 +710,13 @@ async def test_adapter_exception_text_is_never_returned() -> None:
         auth_checker=lambda: {"authenticated": True},
     )
 
-    result = await call(server, "money_get_accounts", {})
+    result = await call(server, "monarch_get_accounts", {})
 
     assert result == {
         "ok": False,
         "error": {
             "code": "internal_error",
-            "message": "The local money agent could not complete the request safely.",
+            "message": "Monarch Lens could not complete the request safely.",
         },
     }
     assert secret not in repr(result)
@@ -677,7 +731,7 @@ async def test_expired_session_maps_to_reauthentication_without_exception_text()
         auth_checker=lambda: {"authenticated": True},
     )
 
-    result = await call(server, "money_get_accounts", {})
+    result = await call(server, "monarch_get_accounts", {})
 
     assert result == {
         "ok": False,

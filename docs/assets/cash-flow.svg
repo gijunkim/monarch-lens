@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">Where did April’s income go?</title>
+  <desc id="desc">Fictional example. Of $4,000 income, $3,000 went to net spending and $1,000 remained, a provisional savings rate of 25 percent.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.2"><stop stop-color="#0e1b24"/><stop offset="1" stop-color="#102d31"/></linearGradient>
+    <linearGradient id="ring" x2="1" y2="1"><stop stop-color="#ffd29a"/><stop offset="1" stop-color="#ef976c"/></linearGradient>
+  </defs>
+  <rect width="960" height="320" rx="20" fill="url(#bg)"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" fill="#f4f8f7">
+    <g font-size="14" font-weight="600" letter-spacing="2">
+      <text x="44" y="44" fill="#93ecd2">CASH FLOW</text>
+      <text x="916" y="44" fill="#b4c9cc" text-anchor="end">APRIL 2030  ·  DEMO</text>
+    </g>
+    <path stroke="#355057" d="M44 65H916"/>
+    <text x="44" y="119" font-weight="600" font-size="32" letter-spacing="-0.6">Where did my income go?</text>
+    <g font-size="20">
+      <circle cx="52" cy="163" r="6" fill="#bcced4"/>
+      <circle cx="52" cy="209" r="6" fill="#ffb682"/>
+      <circle cx="52" cy="255" r="6" fill="#83efd0"/>
+      <text x="72" y="170">Income</text>
+      <text x="72" y="216">Spending after refunds</text>
+      <text x="72" y="262">Savings</text>
+      <g font-weight="600" text-anchor="end" font-variant="tabular-nums">
+        <text x="505" y="170">$4,000</text>
+        <text x="505" y="216" fill="#ffbf91">$3,000</text>
+        <text x="505" y="262" fill="#83efd0">$1,000</text>
+      </g>
+    </g>
+    <g transform="translate(750 191)" text-anchor="middle">
+      <g stroke-width="19" fill="none" stroke-linecap="round">
+        <path d="M13 -93.1 A94 94 0 1 1 -93.1 13" stroke="url(#ring)"/>
+        <path d="M-93.1 -13 A94 94 0 0 1 -13 -93.1" stroke="#83efd0"/>
+      </g>
+      <text y="1" font-size="42" font-weight="600" letter-spacing="-1">25%</text>
+      <text y="25" font-size="16" fill="#bed4d6">Savings rate</text>
+    </g>
+  </g>
+</svg>

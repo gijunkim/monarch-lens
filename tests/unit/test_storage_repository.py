@@ -10,15 +10,16 @@ from stat import S_IMODE
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from money_agent.monarch.sync_adapter import (
+from monarch_lens.monarch.sync_adapter import (
     SyncAccountRecord,
     SyncCategoryRecord,
+    SyncHoldingRecord,
     SyncTransactionRecord,
     SyncTransactionTag,
 )
-from money_agent.storage import EncryptedDatabase
-from money_agent.storage.errors import DatabaseKeyError, DatabaseUnavailableError, MigrationError
-from money_agent.storage.repository import (
+from monarch_lens.storage import EncryptedDatabase
+from monarch_lens.storage.errors import DatabaseKeyError, DatabaseUnavailableError, MigrationError
+from monarch_lens.storage.repository import (
     DataQualityIssue,
     ReconciliationError,
     RepositoryError,
@@ -137,10 +138,35 @@ def _transaction(
     )
 
 
+def _holding(
+    *,
+    total_value: str = "1000.00",
+) -> SyncHoldingRecord:
+    return SyncHoldingRecord(
+        id="holding-1",
+        account_id="account-1",
+        security_id="security-1",
+        name="Synthetic Index Fund",
+        ticker="SIF",
+        security_type="mutual_fund",
+        security_type_display="Mutual Fund",
+        quantity="10.00",
+        basis="900.00",
+        total_value=total_value,
+        current_price="100.00",
+        price_updated_at="2026-02-01T11:00:00Z",
+        one_day_change_dollars="5.00",
+        one_day_change_percent="0.50",
+        is_manual=False,
+        last_synced_at="2026-02-01T11:00:00Z",
+    )
+
+
 def _reconciliation(
     *,
     account_count: int = 1,
     category_count: int = 1,
+    holding_count: int = 0,
     transaction_count: int = 1,
 ) -> tuple[SyncEntityCounts, ...]:
     return (
@@ -158,6 +184,14 @@ def _reconciliation(
             fetched_count=category_count,
             unique_count=category_count,
             page_count=1,
+            reconciled=True,
+        ),
+        SyncEntityCounts(
+            entity_kind="holding",
+            reported_count=holding_count,
+            fetched_count=holding_count,
+            unique_count=holding_count,
+            page_count=1 if holding_count else 0,
             reconciled=True,
         ),
         SyncEntityCounts(
@@ -222,6 +256,7 @@ def test_two_publications_are_idempotent_and_keep_one_balance_per_run(
         "balance_snapshot": 0,
         "category": 1,
         "category_group": 1,
+        "holding": 0,
         "tag": 1,
         "transaction": 1,
     }
@@ -284,6 +319,69 @@ def test_changed_transaction_adds_only_one_source_version(
             ).fetchone()[0]
             == "-45.00"
         )
+
+
+def test_holdings_are_versioned_idempotently_and_missing_is_reversible(
+    repository: tuple[StorageRepository, EncryptedDatabase, _SyntheticKeyStore],
+) -> None:
+    store, database, _ = repository
+    first_run = _begin(store)
+    first = store.publish(
+        first_run,
+        accounts=(_account(),),
+        categories=(_category(),),
+        holdings=(_holding(),),
+        transactions=(_transaction(),),
+        reconciliation=_reconciliation(holding_count=1),
+    )
+    second_run = _begin(store, snapshot=SNAPSHOT + timedelta(hours=1))
+    second = store.publish(
+        second_run,
+        accounts=(_account(),),
+        categories=(_category(),),
+        holdings=(_holding(),),
+        transactions=(_transaction(),),
+        reconciliation=_reconciliation(holding_count=1),
+    )
+    third_run = _begin(store, snapshot=SNAPSHOT + timedelta(hours=2))
+    third = store.publish(
+        third_run,
+        accounts=(_account(),),
+        categories=(_category(),),
+        holdings=(_holding(total_value="1100.00"),),
+        transactions=(_transaction(),),
+        reconciliation=_reconciliation(holding_count=1),
+    )
+    fourth_run = _begin(store, snapshot=SNAPSHOT + timedelta(hours=3))
+    fourth = store.publish(
+        fourth_run,
+        accounts=(_account(),),
+        categories=(_category(),),
+        holdings=(),
+        transactions=(_transaction(),),
+        reconciliation=_reconciliation(holding_count=0),
+    )
+
+    first_holding = next(count for count in first.counts if count.entity_kind == "holding")
+    second_holding = next(count for count in second.counts if count.entity_kind == "holding")
+    third_holding = next(count for count in third.counts if count.entity_kind == "holding")
+    fourth_holding = next(count for count in fourth.counts if count.entity_kind == "holding")
+    assert first_holding.inserted_count == 1
+    assert second_holding.unchanged_count == 1
+    assert third_holding.updated_count == 1
+    assert fourth_holding.missing_count == 1
+
+    with database.connection() as connection:
+        row = connection.execute(
+            """
+            SELECT total_value, last_seen_run_id, missing_since_run_id
+            FROM holdings
+            WHERE holding_id = 'holding-1'
+            """
+        ).fetchone()
+        assert row is not None
+        assert tuple(row) == ("1100.00", third_run, fourth_run)
+        assert connection.execute("SELECT count(*) FROM holding_source_records").fetchone()[0] == 2
 
 
 def test_reverting_a_record_creates_a_new_audit_version(
@@ -664,7 +762,7 @@ def test_default_key_store_is_bound_to_the_exact_database_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.storage import keychain
+    from monarch_lens.storage import keychain
 
     database_path = tmp_path / "private" / "money.db"
     observed_paths: list[Path] = []
@@ -709,7 +807,7 @@ def test_concurrent_first_open_uses_one_encrypted_database(
     )
     database.initialize()
     with database.connection() as connection:
-        assert connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 2
+        assert connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 4
 
 
 @pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
@@ -786,3 +884,96 @@ def test_encrypted_database_rejects_invalid_keys_and_symlinked_paths(
     )
     with pytest.raises(DatabaseUnavailableError):
         symlink_database.initialize()
+
+
+def test_schema_cache_reuses_only_attested_ddl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monarch_lens.storage import database as module
+
+    calls = []
+    attest = module.attest_schema
+
+    def counted(connection: sqlcipher.Connection) -> None:
+        calls.append(True)
+        attest(connection)
+
+    monkeypatch.setattr(module, "attest_schema", counted)
+    db = EncryptedDatabase(tmp_path / "ledger" / "temp.db", key_store=_SyntheticKeyStore())
+    for _ in range(3):
+        with db.connection():
+            pass
+    assert len(calls) == 1
+    db.initialize()
+    assert len(calls) == 2
+    with db.connection() as conn:
+        schema_version = conn.execute("PRAGMA schema_version").fetchone()[0]
+        conn.execute("CREATE TABLE unauthorized (value INTEGER)")
+        conn.execute(f"PRAGMA schema_version = {schema_version}")
+    with pytest.raises(MigrationError), db.connection():
+        pytest.fail("Changed DDL must invalidate the cache even with a reused schema version")
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_snapshot_one_connection_preserves_only_contiguous_successes(
+    repository: tuple[StorageRepository, EncryptedDatabase, _SyntheticKeyStore],
+    monkeypatch: pytest.MonkeyPatch,
+    gap: bool,
+) -> None:
+    from monarch_lens.analytics import AnalyticsRepository
+
+    store, db, keys = repository
+    start = date(2024, 2, 1)
+    first = store.begin_run(
+        kind="full",
+        range_start=start,
+        range_end=date(2025, 11, 30) if gap else END,
+        snapshot_at=SNAPSHOT,
+    )
+    store.publish(
+        first.run_id,
+        accounts=(_account(),),
+        categories=(_category(),),
+        transactions=(replace(_transaction(), date="2024-02-10"),),
+        reconciliation=_reconciliation(),
+    )
+    failed = store.begin_run(kind="full", range_start=start, range_end=END, snapshot_at=SNAPSHOT)
+    store.mark_failed(failed.run_id, failure_code="upstream_timeout")
+    last = _begin(store, snapshot=SNAPSHOT + timedelta(hours=2))
+    store.publish(
+        last,
+        accounts=(_account(),),
+        categories=(_category(),),
+        transactions=(),
+        reconciliation=_reconciliation(transaction_count=0),
+    )
+    repository_view = AnalyticsRepository(db)
+    original = repository_view._sync_repository.read_status
+
+    def status(connection: sqlcipher.Connection, **kwargs: object):
+        assert connection.in_transaction
+        return original(connection, **kwargs)
+
+    monkeypatch.setattr(repository_view._sync_repository, "read_status", status)
+    opens = keys.load_calls
+    snapshot = repository_view.load_snapshot(months=24)
+    assert keys.load_calls == opens + 1
+    assert snapshot.sync_status.run_id == last
+    assert snapshot.range_start == (START if gap else start)
+    assert len(snapshot.transactions) == (0 if gap else 1)
+    assert repository_view.load_snapshot(months=1).range_start == START
+
+
+def test_legacy_proposal_rows_are_filtered_before_deserialization(
+    repository: tuple[StorageRepository, EncryptedDatabase, _SyntheticKeyStore],
+) -> None:
+    from monarch_lens.proposals import ProposalRepository
+
+    _, db, _ = repository
+    with db.connection() as conn:
+        conn.execute("""INSERT INTO proposals VALUES(
+          'legacy','category','draft','2026-01-01','2026-01-02','2026-01-01',
+          '2026-01-01','legacy',zeroblob(32),'{}')""")
+    proposals = ProposalRepository(db)
+    assert proposals.get("legacy") is None
+    assert proposals.list() == ()

@@ -6,13 +6,13 @@ import json
 
 import pytest
 
-from money_agent.auth.errors import KeychainUnavailableError, SessionStorageError
-from money_agent.auth.keychain import (
+from monarch_lens.auth.errors import KeychainUnavailableError, SessionStorageError
+from monarch_lens.auth.keychain import (
     KEYCHAIN_SERVICE,
     KEYCHAIN_USERNAME,
     KeychainSessionStore,
 )
-from money_agent.auth.session import CookieSession
+from monarch_lens.auth.session import CookieSession
 
 
 class MacOSKeychainBackend:
@@ -71,7 +71,7 @@ class FakeKeyring:
 
 @pytest.fixture
 def fake_keyring(monkeypatch: pytest.MonkeyPatch) -> FakeKeyring:
-    from money_agent.auth import keychain
+    from monarch_lens import keychain
 
     fake = FakeKeyring()
     monkeypatch.setattr(keychain, "keyring", fake)
@@ -102,7 +102,7 @@ def test_constructor_runs_isolated_set_get_delete_probe(fake_keyring: FakeKeyrin
     assert probe_service == KEYCHAIN_SERVICE
     assert probe_username != KEYCHAIN_USERNAME
     assert probe_value
-    assert fake_keyring.get_calls == [(KEYCHAIN_SERVICE, probe_username)]
+    assert fake_keyring.get_calls == [(KEYCHAIN_SERVICE, probe_username)] * 2
     assert fake_keyring.delete_calls == [(KEYCHAIN_SERVICE, probe_username)]
     assert fake_keyring.values == {}
 
@@ -111,7 +111,7 @@ def test_non_macos_platform_fails_before_touching_backend(
     fake_keyring: FakeKeyring,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.auth import keychain
+    from monarch_lens import keychain
 
     monkeypatch.setattr(keychain.sys, "platform", "linux")
 
@@ -237,7 +237,7 @@ def test_validated_backend_cannot_be_replaced_before_storage(
     fake_keyring: FakeKeyring,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.auth import keychain
+    from monarch_lens import keychain
 
     class ReplacementDispatcher:
         @staticmethod

@@ -9,15 +9,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from money_agent.auth import AuthenticationRequiredError, CookieSession
-from money_agent.monarch.client import create_authenticated_sync_adapter
-from money_agent.monarch.errors import (
+from monarch_lens.auth import AuthenticationRequiredError, CookieSession
+from monarch_lens.monarch.client import create_authenticated_sync_adapter
+from monarch_lens.monarch.errors import (
     AdapterTimeoutError,
     AdapterUpstreamError,
     AdapterValidationError,
     UpstreamSchemaError,
 )
-from money_agent.monarch.sync_adapter import (
+from monarch_lens.monarch.sync_adapter import (
     AccountSnapshot,
     CategorySnapshot,
     MonarchSyncAdapter,
@@ -32,6 +32,8 @@ class FakeSyncClient:
         self.transactions_response: dict[str, Any] = {
             "allTransactions": {"results": [], "totalCount": 0}
         }
+        self.holdings_response: dict[str, Any] = {"portfolio": {"aggregateHoldings": {"edges": []}}}
+        self.holding_calls: list[str] = []
         self.transaction_calls: list[dict[str, object]] = []
 
     async def get_accounts(self) -> dict[str, Any]:
@@ -39,6 +41,10 @@ class FakeSyncClient:
 
     async def get_transaction_categories(self) -> dict[str, Any]:
         return self.categories_response
+
+    async def get_account_holdings(self, account_id: str) -> dict[str, Any]:
+        self.holding_calls.append(account_id)
+        return self.holdings_response
 
     async def get_transactions(
         self,
@@ -76,6 +82,7 @@ def account_fixture(identifier: str = "account-1") -> dict[str, Any]:
         "includeInNetWorth": True,
         "includeBalanceInNetWorth": True,
         "isManual": False,
+        "holdingsCount": 0,
         "deactivatedAt": None,
         "createdAt": "2026-01-02T03:04:05Z",
         "updatedAt": "2026-07-25T14:30:00-04:00",
@@ -129,6 +136,46 @@ def transaction_fixture(identifier: str = "transaction-1") -> dict[str, Any]:
     }
 
 
+def holding_fixture(identifier: str = "holding-1") -> dict[str, Any]:
+    return {
+        "node": {
+            "id": identifier,
+            "quantity": "12.5",
+            "basis": "1000.00",
+            "totalValue": "1250.00",
+            "securityPriceChangeDollars": "10.50",
+            "securityPriceChangePercent": "0.84",
+            "lastSyncedAt": "2026-07-26T12:30:00Z",
+            "holdings": {
+                "id": "holding-security-1",
+                "type": "equity",
+                "typeDisplay": "Stock",
+                "name": "Synthetic Corp 1234 5678 9012",
+                "ticker": "SYN",
+                "closingPrice": "99.00",
+                "isManual": False,
+                "closingPriceUpdatedAt": "2026-07-25T16:00:00-04:00",
+                "privateNote": "drop-me",
+            },
+            "security": {
+                "id": "security-1",
+                "name": "Synthetic Corp 1234 5678 9012",
+                "type": "equity",
+                "ticker": "SYN",
+                "typeDisplay": "Stock",
+                "currentPrice": "100.00",
+                "currentPriceUpdatedAt": "2026-07-26T12:00:00Z",
+                "closingPrice": "99.00",
+                "closingPriceUpdatedAt": "2026-07-25T16:00:00-04:00",
+                "oneDayChangePercent": "0.84",
+                "oneDayChangeDollars": "0.84",
+                "sessionToken": "must-never-return",
+            },
+            "rawTaxLots": [{"private": "drop-me"}],
+        }
+    }
+
+
 @pytest.mark.asyncio
 async def test_account_snapshot_preserves_metric_flags_and_excludes_raw_identifiers() -> None:
     client = FakeSyncClient()
@@ -147,12 +194,24 @@ async def test_account_snapshot_preserves_metric_flags_and_excludes_raw_identifi
     assert record.include_in_net_worth is True
     assert record.include_balance_in_net_worth is True
     assert record.hide_transactions_from_reports is False
+    assert record.holdings_count == 0
     assert record.created_at == "2026-01-02T03:04:05Z"
     assert record.updated_at == "2026-07-25T18:30:00Z"
     serialized = repr(result)
     assert "raw-account-identifier" not in serialized
     assert "credential-secret" not in serialized
     assert "123456789012" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_account_snapshot_rejects_negative_holdings_count() -> None:
+    client = FakeSyncClient()
+    raw_account = account_fixture()
+    raw_account["holdingsCount"] = -1
+    client.accounts_response = {"accounts": [raw_account]}
+
+    with pytest.raises(UpstreamSchemaError, match="invalid holdings count"):
+        await MonarchSyncAdapter(client).get_account_snapshot()
 
 
 @pytest.mark.asyncio
@@ -173,6 +232,127 @@ async def test_category_snapshot_is_normalized_and_allowlisted() -> None:
     assert record.is_system_category is True
     assert record.updated_at == "2026-01-01T00:00:00Z"
     assert "drop-me" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_holding_snapshot_is_bounded_normalized_and_identifier_scoped() -> None:
+    client = FakeSyncClient()
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": [holding_fixture()]}}}
+
+    result = await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
+
+    assert client.holding_calls == ["account-1"]
+    assert result.count == 1
+    record = result.items[0]
+    assert record.account_id == "account-1"
+    assert record.security_id == "security-1"
+    assert record.name == "Synthetic Corp ••••9012"
+    assert record.ticker == "SYN"
+    assert record.quantity == "12.5"
+    assert record.basis == "1000.00"
+    assert record.total_value == "1250.00"
+    assert record.current_price == "100.00"
+    assert record.price_updated_at == "2026-07-26T12:00:00Z"
+    assert record.is_manual is False
+    serialized = repr(result)
+    assert "must-never-return" not in serialized
+    assert "rawTaxLots" not in serialized
+    assert "drop-me" not in serialized
+    assert "123456789012" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_holding_snapshot_accepts_null_holding_details_when_security_is_present() -> None:
+    client = FakeSyncClient()
+    raw_holding = holding_fixture()
+    raw_holding["node"]["holdings"] = None
+    raw_holding["node"]["securityPriceChangeDollars"] = None
+    raw_holding["node"]["securityPriceChangePercent"] = None
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": [raw_holding]}}}
+
+    result = await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
+
+    assert result.count == 1
+    assert result.items[0].name == "Synthetic Corp ••••9012"
+    assert result.items[0].ticker == "SYN"
+    assert result.items[0].security_id == "security-1"
+    assert result.items[0].is_manual is False
+    assert result.items[0].one_day_change_dollars == "0.84"
+    assert result.items[0].one_day_change_percent == "0.84"
+
+
+@pytest.mark.asyncio
+async def test_holding_snapshot_accepts_bounded_holding_detail_lists() -> None:
+    client = FakeSyncClient()
+    raw_holding = holding_fixture()
+    raw_holding["node"]["holdings"] = [raw_holding["node"]["holdings"]]
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": [raw_holding]}}}
+
+    result = await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
+
+    assert result.count == 1
+    assert result.items[0].ticker == "SYN"
+    assert result.items[0].is_manual is False
+
+
+@pytest.mark.asyncio
+async def test_holding_identifiers_are_deterministically_scoped_to_the_account() -> None:
+    client = FakeSyncClient()
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": [holding_fixture()]}}}
+    adapter = MonarchSyncAdapter(client)
+
+    first = await adapter.get_holding_snapshot(account_id="account-1")
+    repeated = await adapter.get_holding_snapshot(account_id="account-1")
+    second = await adapter.get_holding_snapshot(account_id="account-2")
+
+    assert first.items[0].id == repeated.items[0].id
+    assert first.items[0].id != second.items[0].id
+    assert "account-1" not in first.items[0].id
+    assert "holding-1" not in first.items[0].id
+
+
+@pytest.mark.asyncio
+async def test_holding_snapshot_withholds_ambiguous_optional_timestamps() -> None:
+    client = FakeSyncClient()
+    raw_holding = holding_fixture()
+    raw_holding["node"]["lastSyncedAt"] = "2026-07-26T12:30:00"
+    raw_holding["node"]["security"]["currentPriceUpdatedAt"] = "2026-07-26T12:00:00"
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": [raw_holding]}}}
+
+    result = await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
+
+    assert result.items[0].last_synced_at is None
+    assert result.items[0].price_updated_at is None
+    assert result.items[0].total_value == "1250.00"
+
+
+@pytest.mark.asyncio
+async def test_holding_snapshot_rejects_duplicate_or_unsupported_records() -> None:
+    client = FakeSyncClient()
+    client.holdings_response = {
+        "portfolio": {
+            "aggregateHoldings": {
+                "edges": [
+                    holding_fixture("same-holding"),
+                    holding_fixture("same-holding"),
+                ]
+            }
+        }
+    }
+    with pytest.raises(UpstreamSchemaError):
+        await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
+
+    too_many_details = holding_fixture("too-many-details")
+    detail = too_many_details["node"]["holdings"]
+    too_many_details["node"]["holdings"] = [detail] * 51
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": [too_many_details]}}}
+    with pytest.raises(UpstreamSchemaError):
+        await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
+
+    too_many = [holding_fixture(f"holding-{index}") for index in range(501)]
+    client.holdings_response = {"portfolio": {"aggregateHoldings": {"edges": too_many}}}
+    with pytest.raises(UpstreamSchemaError):
+        await MonarchSyncAdapter(client).get_holding_snapshot(account_id="account-1")
 
 
 @pytest.mark.asyncio
@@ -431,7 +611,7 @@ async def test_authentication_required_marker_is_preserved() -> None:
 def test_authenticated_sync_factory_reuses_keychain_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.monarch import client as client_module
+    from monarch_lens.monarch import client as client_module
 
     session = CookieSession(cookies={"session_id": "session", "csrftoken": "csrf"})
 

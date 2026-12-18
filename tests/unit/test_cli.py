@@ -3,10 +3,12 @@ from __future__ import annotations
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
+import pytest
 from typer.testing import CliRunner
 
-from money_agent import cli
+from monarch_lens import cli
 
 runner = CliRunner()
 
@@ -30,6 +32,95 @@ def test_auth_collects_secret_with_hidden_prompt_and_never_echoes_it(
     assert received == [cookie_header]
     assert cookie_header not in result.output
     assert "verified read access to 3 account(s)" in result.output
+
+
+@pytest.fixture
+def cookie_auth(monkeypatch):
+    authenticate = AsyncMock(
+        return_value=SimpleNamespace(authenticated=True, auth_mode="cookie", account_count=1)
+    )
+    monkeypatch.setattr(cli, "authenticate_cookie_header", authenticate)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: pytest.fail("Unexpected prompt"))
+    return authenticate
+
+
+@pytest.mark.parametrize("failure", [None, "read", "empty", "auth", "clear"])
+def test_clipboard_always_attempts_cleanup(monkeypatch, cookie_auth, failure) -> None:
+    header = "session_id=" + "x" * 2048 + "; csrftoken=synthetic-secret;\r\n"
+    read = SimpleNamespace(stdout="  \n" if failure == "empty" else header)
+    if failure == "auth":
+        cookie_auth.side_effect = RuntimeError(header)
+    run = Mock(
+        side_effect=[
+            FileNotFoundError(header) if failure == "read" else read,
+            OSError(header) if failure == "clear" else None,
+        ]
+    )
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(cli.subprocess, "run", run)
+
+    result = runner.invoke(cli.app, ["auth", "-c" if failure else "--clipboard"])
+
+    assert result.exit_code == (1 if failure in {"read", "empty", "auth"} else 0)
+    paste, clear = run.call_args_list
+    assert paste.args == (["/usr/bin/pbpaste"],)
+    assert clear.args == (["/usr/bin/pbcopy"],)
+    assert clear.kwargs["input"] == b""
+    assert paste.kwargs["check"] and clear.kwargs["check"]
+    if failure in {"read", "empty"}:
+        cookie_auth.assert_not_awaited()
+    else:
+        cookie_auth.assert_awaited_once_with(header)
+    assert ("could not clear" if failure == "clear" else "Clipboard cleared.") in result.output
+    assert "synthetic-secret" not in result.output
+
+
+@pytest.mark.parametrize(
+    "options", [["--login", "--clipboard"], ["--stdin", "--login"], ["--stdin", "-c"]]
+)
+def test_auth_rejects_conflicts_before_reading(monkeypatch, cookie_auth, options) -> None:
+    run = Mock()
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    result = runner.invoke(cli.app, ["auth", *options])
+    assert result.exit_code == 1
+    assert "Use only one" in result.output
+    run.assert_not_called()
+    cookie_auth.assert_not_awaited()
+
+
+def test_clipboard_requires_macos(monkeypatch, cookie_auth) -> None:
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="linux"))
+    run = Mock()
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    result = runner.invoke(cli.app, ["auth", "--clipboard"])
+    assert result.exit_code == 1
+    assert "requires macOS" in result.output
+    run.assert_not_called()
+    cookie_auth.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["pipe", "tty", "oversized", "empty"])
+def test_auth_stdin_is_bounded_and_never_reads_a_terminal(monkeypatch, cookie_auth, mode) -> None:
+    stream = Mock()
+    stream.isatty.return_value = mode == "tty"
+    header = "session_id=synthetic-secret; csrftoken=b;\n"
+    if mode == "oversized":
+        header = header.ljust(cli.MAX_SESSION_JSON_LENGTH + 1)
+    stream.read.return_value = "" if mode == "empty" else header
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=stream))
+
+    result = runner.invoke(cli.app, ["auth", "--stdin"])
+
+    assert result.exit_code == (0 if mode == "pipe" else 1)
+    assert "synthetic-secret" not in result.output
+    if mode == "tty":
+        stream.read.assert_not_called()
+    else:
+        stream.read.assert_called_once_with(cli.MAX_SESSION_JSON_LENGTH + 1)
+    if mode == "pipe":
+        cookie_auth.assert_awaited_once_with(header)
+    else:
+        cookie_auth.assert_not_awaited()
 
 
 def test_auth_never_returns_upstream_exception_text(monkeypatch) -> None:

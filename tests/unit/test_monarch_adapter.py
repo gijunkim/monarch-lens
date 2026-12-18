@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from money_agent.auth import AuthenticationRequiredError, CookieSession
-from money_agent.monarch.adapter import MonarchReadAdapter
-from money_agent.monarch.client import build_authenticated_client
-from money_agent.monarch.errors import (
+from monarch_lens.auth import AuthenticationRequiredError, CookieSession
+from monarch_lens.monarch.adapter import MonarchReadAdapter
+from monarch_lens.monarch.client import build_authenticated_client
+from monarch_lens.monarch.errors import (
     AdapterTimeoutError,
     AdapterUpstreamError,
     AdapterValidationError,
@@ -300,7 +300,7 @@ def test_build_authenticated_client_requires_keychain_session() -> None:
 def test_build_authenticated_client_sets_only_validated_cookies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from money_agent.monarch import client as client_module
+    from monarch_lens.monarch import client as client_module
 
     session = CookieSession(cookies={"session_id": "session", "csrftoken": "csrf"})
 
